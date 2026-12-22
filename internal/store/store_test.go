@@ -152,3 +152,33 @@ func TestPRIndex(t *testing.T) {
 		t.Error("Get(3) missing")
 	}
 }
+
+func TestLongLivedBranch(t *testing.T) {
+	for _, name := range []string{"main", "Master", "develop", "release/2.4", "Releases/2026.12", "production"} {
+		if !store.LongLivedBranch(name) {
+			t.Errorf("%q should be long-lived", name)
+		}
+	}
+	for _, name := range []string{"feat/main-menu", "fix/release-notes", "hotfix/1.2.1", "developer-docs", ""} {
+		if store.LongLivedBranch(name) {
+			t.Errorf("%q should not be long-lived", name)
+		}
+	}
+}
+
+func TestOpenPRRefreshQueue(t *testing.T) {
+	st := open(t)
+	st.SavePR(store.PR{Repo: "acme/api", Number: 1, State: "open"}, t0)
+	st.SavePR(store.PR{Repo: "acme/api", Number: 2, State: "closed", Merged: true}, t0)
+	due, _ := st.OpenPRs(t0.Add(time.Minute))
+	if len(due) != 1 || due[0].Number != 1 {
+		t.Fatalf("due = %+v, want only the open one", due)
+	}
+	if notYet, _ := st.OpenPRs(t0); len(notYet) != 0 {
+		t.Errorf("refreshed at t0, asked before t0: %+v", notYet)
+	}
+	st.TouchPR("acme/api", 1, t0.Add(time.Hour))
+	if after, _ := st.OpenPRs(t0.Add(time.Minute)); len(after) != 0 {
+		t.Errorf("touched pull request still due: %+v", after)
+	}
+}

@@ -43,8 +43,8 @@ func TestCostFallsBackToUSD(t *testing.T) {
 }
 
 func TestSessionStandInWhenSessionIDIsDisabled(t *testing.T) {
-	alice := map[string]string{"user.email": "alice@example.com", "vcs.owner.name": "acme", "vcs.repository.name": "api"}
-	bob := map[string]string{"user.email": "bob@example.com", "vcs.owner.name": "acme", "vcs.repository.name": "api"}
+	alice := map[string]string{"user.email": "alice@example.com", "vcs.owner.name": "acme", "vcs.repository.name": "api", "cost_usd": "0.01"}
+	bob := map[string]string{"user.email": "bob@example.com", "vcs.owner.name": "acme", "vcs.repository.name": "api", "cost_usd": "0.01"}
 	aliceCommit := map[string]string{"success": "true", "vcs.ref.head.revision": "abc", "user.email": "alice@example.com",
 		"vcs.owner.name": "acme", "vcs.repository.name": "api"}
 	requests, commits := ingest.FromEvents([]otlp.Event{
@@ -75,8 +75,18 @@ func TestKeyWithoutRequestIDIsStableAndDistinct(t *testing.T) {
 	}
 }
 
+func TestEmptyRequestIsDropped(t *testing.T) {
+	requests, _ := ingest.FromEvents([]otlp.Event{
+		event("api_request", map[string]string{"session.id": "s1"}),
+		event("api_request", map[string]string{"session.id": "s1", "output_tokens": "12"}),
+	}, ingest.Options{})
+	if len(requests) != 1 || requests[0].Output != 12 {
+		t.Errorf("requests = %+v, want only the one that carries tokens", requests)
+	}
+}
+
 func TestHashUsers(t *testing.T) {
-	requests, _ := ingest.FromEvents([]otlp.Event{event("api_request", map[string]string{"user.email": "dev@example.com"})},
+	requests, _ := ingest.FromEvents([]otlp.Event{event("api_request", map[string]string{"user.email": "dev@example.com", "cost_usd": "0.01"})},
 		ingest.Options{HashUsers: true})
 	if user := requests[0].User; !strings.HasPrefix(user, "u_") || strings.Contains(user, "@") {
 		t.Errorf("user = %q, want a hash", user)

@@ -39,6 +39,7 @@ func TestAttributionRule(t *testing.T) {
 			"acme/api@fix/b":   {Repo: "acme/api", Number: 2},
 			"acme/api@feat/h":  {Repo: "acme/api", Number: 3},
 			"acme/api@feat/a":  {Repo: "acme/api", Number: 99},
+			"acme/api@main":    {Repo: "acme/api", Number: 77},
 			"acme/web@feat/zz": {Repo: "acme/web", Number: 4},
 		},
 	}
@@ -54,6 +55,9 @@ func TestAttributionRule(t *testing.T) {
 		{"same instant as the commit", store.Request{SessionID: "s1", Time: at(10), Repo: "acme/api"}, "feat/a", "aaa", attrib.BasisCommit, 1},
 		{"between commits goes to the next one", store.Request{SessionID: "s1", Time: at(20), Repo: "acme/api"}, "fix/b", "bbb", attrib.BasisCommit, 2},
 		{"after the last commit inherits it", store.Request{SessionID: "s1", Time: at(45), Repo: "acme/api"}, "fix/b", "bbb", attrib.BasisAfterCommit, 2},
+		{"long after the last commit is not inherited", store.Request{SessionID: "s1", Time: at(30 + 5*60), Repo: "acme/api"}, "", "", attrib.BasisNone, 0},
+		{"long after the last commit falls back to the hint", store.Request{SessionID: "s1", Time: at(30 + 5*60), Repo: "acme/api", BranchHint: "feat/h"}, "feat/h", "", attrib.BasisBranchHint, 3},
+		{"long-lived branch never guesses a pull request", store.Request{SessionID: "s2", Time: at(5), Repo: "acme/api", BranchHint: "main"}, "main", "", attrib.BasisBranchHint, 0},
 		{"repo taken from the commit", store.Request{SessionID: "s1", Time: at(5)}, "feat/a", "aaa", attrib.BasisCommit, 1},
 		{"no commit, branch hint", store.Request{SessionID: "s2", Time: at(5), Repo: "acme/api", BranchHint: "feat/h"}, "feat/h", "", attrib.BasisBranchHint, 3},
 		{"commit beats the hint", store.Request{SessionID: "s1", Time: at(5), Repo: "acme/api", BranchHint: "feat/h"}, "feat/a", "aaa", attrib.BasisCommit, 1},

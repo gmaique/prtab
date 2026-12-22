@@ -4,6 +4,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS prs (
   head TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT '',
   merged INTEGER NOT NULL DEFAULT 0,
+  refreshed_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, number)
 );`
 
@@ -107,6 +109,9 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	// Databases created before refreshed_at existed get the column here; on a current
+	// database the statement fails with "duplicate column", which is the expected case.
+	_, _ = db.Exec(`ALTER TABLE prs ADD COLUMN refreshed_at INTEGER NOT NULL DEFAULT 0`)
 	return &Store{db: db}, nil
 }
 
@@ -235,10 +240,7 @@ func (s *Store) SaveLookup(commit Commit, prs []PR, viaCommit bool, checkedAt ti
 	}
 	defer tx.Rollback()
 	for _, pr := range prs {
-		_, err := tx.Exec(`INSERT INTO prs (repo, number, title, url, head, state, merged) VALUES (?,?,?,?,?,?,?)
-		 ON CONFLICT(repo, number) DO UPDATE SET title=excluded.title, url=excluded.url, head=excluded.head,
-		 state=excluded.state, merged=excluded.merged`,
-			pr.Repo, pr.Number, pr.Title, pr.URL, pr.Head, pr.State, pr.Merged)
+		_, err := tx.Exec(upsertPR, pr.Repo, pr.Number, pr.Title, pr.URL, pr.Head, pr.State, pr.Merged, checkedAt.UnixMilli())
 		if err != nil {
 			return fmt.Errorf("save pr %s#%d: %w", pr.Repo, pr.Number, err)
 		}
@@ -256,6 +258,55 @@ func (s *Store) SaveLookup(commit Commit, prs []PR, viaCommit bool, checkedAt ti
 	}
 	return tx.Commit()
 }
+
+// LongLivedBranch reports whether a branch name is one that outlives pull requests.
+// A commit on such a branch says nothing about which pull request it belongs to: the
+// branch has been the head of many (release and back-merge pull requests), so it is
+// never used to guess one.
+func LongLivedBranch(name string) bool {
+	switch strings.ToLower(name) {
+	case "main", "master", "trunk", "develop", "development", "dev", "staging", "production", "prod":
+		return true
+	}
+	lower := strings.ToLower(name)
+	return strings.HasPrefix(lower, "release/") || strings.HasPrefix(lower, "releases/")
+}
+
+// OpenPRs returns pull requests last seen open and not refreshed since before.
+func (s *Store) OpenPRs(before time.Time) ([]PR, error) {
+	rows, err := s.db.Query(`SELECT repo, number, title, url, head, state, merged FROM prs
+	 WHERE state = 'open' AND refreshed_at < ? ORDER BY repo, number`, before.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PR
+	for rows.Next() {
+		var pr PR
+		if err := rows.Scan(&pr.Repo, &pr.Number, &pr.Title, &pr.URL, &pr.Head, &pr.State, &pr.Merged); err != nil {
+			return nil, err
+		}
+		out = append(out, pr)
+	}
+	return out, rows.Err()
+}
+
+// SavePR stores the current state of a pull request.
+func (s *Store) SavePR(pr PR, refreshedAt time.Time) error {
+	_, err := s.db.Exec(upsertPR, pr.Repo, pr.Number, pr.Title, pr.URL, pr.Head, pr.State, pr.Merged, refreshedAt.UnixMilli())
+	return err
+}
+
+// TouchPR records that a refresh was attempted, so a pull request that cannot be read
+// is not asked for again on every pass.
+func (s *Store) TouchPR(repo string, number int, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE prs SET refreshed_at = ? WHERE repo = ? AND number = ?`, at.UnixMilli(), repo, number)
+	return err
+}
+
+const upsertPR = `INSERT INTO prs (repo, number, title, url, head, state, merged, refreshed_at) VALUES (?,?,?,?,?,?,?,?)
+ ON CONFLICT(repo, number) DO UPDATE SET title=excluded.title, url=excluded.url, head=excluded.head,
+ state=excluded.state, merged=excluded.merged, refreshed_at=excluded.refreshed_at`
 
 // PRIndex answers which pull request a commit or branch belongs to.
 type PRIndex struct {

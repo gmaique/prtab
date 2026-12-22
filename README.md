@@ -1,12 +1,19 @@
 # prtab
 
-What did the coding agent cost on this pull request?
+What did the coding agents' spend buy?
 
-Claude Code can export telemetry over OpenTelemetry, and that telemetry answers "how much did each developer spend". It does not answer "how much did this pull request cost": there is no pull request attribute, the repository is opt-in, and the branch only shows up on the event of a `git commit`. Teams that want cost per PR end up assembling a collector, a metrics store, a log store and dashboards, and still have to write the join themselves.
-
-prtab is that join in one binary. It receives the OTLP export directly, stores it in SQLite, works out which branch and commit each model call belongs to, asks GitHub which pull request contains that commit, and reports the result on the command line, over HTTP, or as a comment on the pull request.
+prtab is for a team that pays for Claude Code by the token and already knows how much each developer spends. It answers the next question: how much of that went into pull requests that merged, how much into ones that were closed, and how much into work that never reached a branch.
 
 ```
+$ prtab report --by outcome
+OUTCOME                      COST     REQS  SESSIONS  USERS  INPUT   OUTPUT  CACHE READ
+merged                       $12.78   77    2         1      128.4k  77.3k   4.61M
+not tied to a branch         $2.66    14    1         1      23.5k   12.6k   909.1k
+branch without pull request  $1.28    33    2         1      51.9k   34.8k   2.00M
+open pull request            $0.7053  17    1         1      30.0k   16.0k   1.25M
+closed without merge         $0.3436  9     1         1      15.6k   11.1k   433.2k
+TOTAL                        $17.77   150                    249.3k  151.9k  9.20M
+
 $ prtab report --by pr
 PR                                      COST     REQS  SESSIONS  USERS  INPUT   OUTPUT  CACHE READ  TITLE
 acme/checkout-api#42                    $12.78   77    2         1      128.4k  77.3k   4.61M       Retry failed webhooks with backoff
@@ -17,11 +24,37 @@ acme/checkout-api#47                    $0.3436  9     1         1      15.6k   
 TOTAL                                   $17.77   150                    249.3k  151.9k  9.20M
 ```
 
-That table is the output of `prtab demo`, which runs the whole pipeline on synthetic telemetry inside one process: a real receiver over HTTP, a fake GitHub API, and the reports. It needs no account, token or network.
+It is one Go binary. It receives Claude Code's OpenTelemetry export directly, stores it in SQLite, ties each model call to a commit, asks GitHub which pull request contains that commit, and reports. Nothing is installed on developer machines beyond the telemetry settings Claude Code already supports.
 
-## Status
+Those tables are the output of `prtab demo`, which runs the whole pipeline on synthetic telemetry in one process, with a fake GitHub API.
 
-This is a new project, and it has not ingested telemetry from a real Claude Code session yet. Everything in the test suite and the demo uses payloads built from the event names and attributes in the [Claude Code monitoring documentation](https://code.claude.com/docs/en/monitoring-usage), in both OTLP encodings. If a real exporter names a field differently from the documentation, prtab will miss it. Check the numbers from your first sessions against your provider's console, and please open an issue with a redacted payload if they disagree.
+## Status: not yet run on real sessions
+
+prtab has not ingested telemetry from a real Claude Code session. The test suite and the demo use payloads built from the event names and attributes in the [Claude Code monitoring documentation](https://code.claude.com/docs/en/monitoring-usage), in both OTLP encodings. If a real exporter names a field differently from the documentation, prtab will miss it.
+
+The number that matters and is still unknown: on a real team, what share of spend ends up attributed to a pull request. prtab can only see commits the agent made itself (see [Limits](#limits)), so that share depends on how your developers work. Run it for a week, read `--by outcome`, and compare the total with your provider's console before trusting it.
+
+## Should you use this or something else?
+
+Cost per pull request for coding agents already exists in commercial products. Check these first; all were read from their own documentation in December 2026, none was run:
+
+| Product | What it reports | How it links a session to a pull request |
+|---|---|---|
+| [LangSmith](https://docs.langchain.com/langsmith/coding-agents) | cost per merged PR, cost per PR by state, top PRs by cost, for several agents | a plugin per agent records repository and branch |
+| [LangWatch](https://langwatch.ai/docs/coding-agents/pull-requests) | what each pull request cost, across sessions and contributors | the session reports its branch; branch maps to pull requests |
+| [Coralogix](https://coralogix.com/docs/user-guides/ai/code-agents/roi/) | attributed cost per PR and per epic | Claude Code hooks tie the session's branch to pull requests |
+| [nOps](https://www.nops.io/blog/ai-cost-per-pull-request-pr-cost/) | a comment with the AI cost on each merged or closed PR | exact when work ran through its agent, otherwise estimated from the author's spend |
+| [Dash0](https://www.dash0.com/docs/dash0/ai-sdlc/insights/track-cost) | cost per merged assisted PR, as total spend divided by merged PRs | a ratio, not per-PR attribution |
+
+Closer to home:
+
+- [codeburn](https://github.com/getagentseal/codeburn) (MIT) reads the session files on one machine and shows spend by branch and by pull request for that developer. If you want your own numbers and not a team's, use it; it needs no server.
+- [ccusage](https://github.com/ccusage/ccusage) does the same for usage and cost without the pull request view.
+- [Claude Code analytics](https://code.claude.com/docs/en/analytics) on Team and Enterprise plans attributes merged pull requests to Claude Code. It shows no cost per pull request, and the contribution metrics are not available to API customers.
+
+Where prtab is different: it is open source and self-hosted, it covers the whole team from one place, and it needs no plugin, hook or wrapper on developer machines. The price of that last point is real. Products that install a hook see the branch on every turn; prtab only learns the branch when the agent itself runs `git commit`.
+
+If you already run one of the products above, turn on their feature. If you cannot send this data to a vendor, or do not want to roll a plugin out to every laptop, prtab is the option.
 
 ## Try it
 
@@ -30,15 +63,23 @@ go install github.com/gmaique/prtab/cmd/prtab@latest
 prtab demo
 ```
 
-## Run it
+Requires Go 1.26 or newer. There are no release binaries yet.
 
-Start the server. It listens for OTLP/HTTP on 4318 and OTLP/gRPC on 4317, the standard ports.
+## Run it
 
 ```sh
 export GITHUB_TOKEN=...            # read access to pull requests of the repositories involved
 export PRTAB_INGEST_TOKEN=...      # optional: require this bearer token on ingestion
 prtab serve --db /var/lib/prtab/prtab.db
 ```
+
+It listens for OTLP/HTTP on 4318 and OTLP/gRPC on 4317. With Docker, [`examples/docker-compose.yml`](examples/docker-compose.yml) builds the image from this repository and keeps the database in a volume:
+
+```sh
+docker compose -f examples/docker-compose.yml up -d
+```
+
+prtab does not terminate TLS. Put it behind a reverse proxy that does if telemetry crosses a network you do not control.
 
 Point Claude Code at it. These go in managed settings, user settings or the shell; Claude Code ignores OTLP exporter variables set in a repository's own `.claude/settings.json`. A complete file is in [`examples/claude-code-settings.json`](examples/claude-code-settings.json).
 
@@ -53,20 +94,31 @@ Point Claude Code at it. These go in managed settings, user settings or the shel
 | `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <token>` | only if `PRTAB_INGEST_TOKEN` is set |
 | `OTEL_RESOURCE_ATTRIBUTES=team.id=payments` | optional, enables `--by team` |
 
-`OTEL_LOG_TOOL_DETAILS=1` also makes Claude Code export Bash commands, tool inputs and MCP and skill names. prtab reads the commit SHA and branch from those events and stores nothing else from them, but the data does travel to wherever the exporter points, so send it only to a collector you control.
+**Read this before enabling `OTEL_LOG_TOOL_DETAILS=1`.** That setting makes Claude Code export every Bash command, tool input, and MCP and skill name, for every developer. prtab reads the commit SHA and branch from those events and stores nothing else from them, but the data leaves the developer's machine and travels to wherever the exporter points. For many security teams this is the deciding factor. Send it only to a collector you control.
 
-Then read the results:
+To check your setup, [`examples/otlp-logs.json`](examples/otlp-logs.json) is a minimal batch with the two events prtab uses:
 
 ```sh
+curl -X POST http://localhost:4318/v1/logs -H 'Content-Type: application/json' --data @examples/otlp-logs.json
+prtab report --since all
+```
+
+## Reports
+
+```sh
+prtab report --by outcome             # merged, open, closed, no pull request, no branch
 prtab report                          # by pull request, last 30 days
 prtab report --by repo --since 7d
 prtab report --by model --format markdown
 prtab report --server http://host:4318 --by team   # from another machine
+prtab sync                            # resolve commits and refresh pull request states now
 ```
 
-`--by` takes `pr`, `repo`, `branch`, `user`, `team` or `model`. `--format` takes `table`, `markdown` or `json`. The server also has a small dashboard at `/` and Prometheus gauges at `/metrics`.
+`--by` takes `pr`, `outcome`, `repo`, `branch`, `user`, `team` or `model`. `--format` takes `table`, `markdown` or `json`. `prtab serve` runs the sync on a timer; `prtab sync` runs it once against a local database. The server has a small dashboard at `/` and Prometheus gauges at `/metrics`.
 
-## The pull request comment
+Outcome reflects each pull request as of the last sync. Open pull requests are re-read hourly.
+
+### The pull request comment
 
 ```sh
 prtab comment --repo acme/checkout-api --pr 42
@@ -83,27 +135,28 @@ posts this, and edits the same comment on later runs:
 >
 > 2 sessions, 1 contributor. Attribution: 91% before a commit, 9% after the last commit.
 
-The comment counts contributors and never names them. [`examples/pr-cost-comment.yml`](examples/pr-cost-comment.yml) is a GitHub Actions workflow that runs it on every push to a pull request.
+The comment counts contributors and never names them. It is optional; [`examples/pr-cost-comment.yml`](examples/pr-cost-comment.yml) is a GitHub Actions workflow that runs it on every push to a pull request, and it needs the prtab server to be reachable from the runner.
 
 ## How a model call finds its pull request
 
 Three facts arrive separately, and prtab joins them.
 
-1. **Cost.** Each `api_request` event carries `cost_usd_micros`, token counts, the model and the session.
+1. **Cost.** Each `api_request` event carries `cost_usd_micros` (and `cost_usd`; prtab reads the integer and falls back to the float), token counts, the model and the session.
 2. **Repository.** With `OTEL_METRICS_INCLUDE_REPOSITORY=true` every event carries `vcs.owner.name` and `vcs.repository.name`, derived once per session from the `origin` remote.
 3. **Commit.** With `OTEL_LOG_TOOL_DETAILS=1`, the `tool_result` of a successful `git commit` carries `vcs.ref.head.revision` and `vcs.ref.head.name`.
 
-The rule: work precedes its commit, so **a request belongs to the next commit made in the same session**. Requests after the session's last commit inherit that commit, which covers pushing, opening the pull request and answering review. A session that moves between branches is split at each commit.
+The rule: work precedes its commit, so **a request belongs to the next commit made in the same session**. Requests after the session's last commit inherit it for four hours, which covers pushing, opening the pull request and answering review; later than that, a resumed session is treated as new work. A session that moves between branches is split at each commit.
 
-prtab then asks GitHub for the pull requests containing the commit (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`). If GitHub does not know the commit, usually because it was amended or squashed before the push, prtab falls back to the pull request whose head is the commit's branch. Commits with no pull request yet are retried for 30 days, less often as they age (the wait between lookups is an eighth of the commit's age), so commits pushed straight to the default branch do not eat the API rate limit.
+prtab then asks GitHub for the pull requests containing the commit (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`). If GitHub does not know the commit, usually because it was amended or squashed before the push, prtab falls back to the pull request whose head is the commit's branch. It does not do that for long-lived branches (`main`, `master`, `develop`, `release/*` and the like), because such a branch has been the head of many pull requests and picking one would be a guess. Commits with no pull request yet are retried for 30 days, less often as they age. A repository GitHub will not let the token read is set aside and retried later, without holding up the others.
 
 What this cannot attribute, and where it goes instead:
 
-| Situation | Reported as |
-|---|---|
-| Session made no commit (exploration, review, a commit made by hand) | `owner/repo (unattributed)` |
-| Commit on a branch with no pull request yet | `owner/repo@branch (no PR)`, until one appears |
-| No `origin` remote, or repository attributes disabled | `(no repository)` |
+| Situation | `--by pr` | `--by outcome` |
+|---|---|---|
+| Session made no commit (exploration, review, a commit made by hand) | `owner/repo (unattributed)` | not tied to a branch |
+| Commit on a branch with no pull request yet | `owner/repo@branch (no PR)` | branch without pull request |
+| Commit pushed straight to a long-lived branch | `owner/repo@main (no PR)` | branch without pull request |
+| No `origin` remote, or repository attributes disabled | `(no repository)` | not tied to a branch |
 
 For sessions where the developer commits by hand, you can supply the branch yourself. A request carrying `vcs.ref.head.name` is attributed to that branch when its session has no commit:
 
@@ -115,12 +168,17 @@ That value is read once at startup, so it is wrong after a branch switch inside 
 
 ## Limits
 
+- **Only commits the agent makes are seen.** If developers usually commit by hand after an agent session, most of their spend lands in "not tied to a branch". This is the main limit of the no-install approach.
 - **Estimates, not invoices.** `cost_usd` is Claude Code's client-side estimate. It will not match the provider's bill to the cent, and subscription plans are not billed per token at all.
-- **Attribution is a rule, not a measurement.** A long session that explores three ideas and commits one charges all three to that commit. The pull request comment states how much of the total came from each basis so a reader can judge it.
+- **Attribution is a rule, not a measurement.** A long session that explores three ideas and commits one charges all three to that commit. The pull request comment states how much of the total came from each basis.
+- **Cost per pull request is a poor target.** Teams whose work is exploration or infrastructure spend more per pull request for good reasons. Use the numbers to find surprises, not to rank people or teams.
 - **`/clear` starts a new session.** Claude Code replaces the session id on `/clear`, so work done before it is not tied to a commit made after it.
 - **Session id.** With `OTEL_METRICS_INCLUDE_SESSION_ID=false`, events carry no session. prtab then groups by user and repository, which merges that user's parallel sessions in the same repository.
-- **Claude Code only, GitHub only.** Other agents and other code hosts need their own mapping. The storage and reports do not depend on either.
-- **One node.** SQLite with a single writer. That is plenty for a team's telemetry and the wrong design for a company-wide service.
+- **Abbreviated commit ids.** Claude Code may report a shortened SHA for a commit that is not the session's `HEAD`. prtab passes it to GitHub as received; whether every such lookup resolves has not been verified.
+- **No history, no retention.** There is no import of past sessions and no pruning; the database only grows. Reports and the comment recompute attribution from the stored requests on every call.
+- **Trust.** User, team and repository are whatever the client reports. There is one ingest token and one read token, and the read token exposes per-user spend.
+- **Claude Code only, GitHub only.** `GITHUB_API_URL` points it at GitHub Enterprise Server, untested. There is no rollup by ticket or epic.
+- **One node.** SQLite with a single writer.
 - **Metrics and traces are accepted and dropped.** Claude Code sends them to the same endpoint; prtab acknowledges them so the exporter does not log errors.
 
 ## Privacy
@@ -128,15 +186,6 @@ That value is read once at startup, so it is wrong after a branch switch inside 
 prtab stores, per model call: session id, timestamp, user identity (`user.email`, or the account id when there is no e-mail), team, repository, model, cost and token counts. It stores commit SHA and branch per commit. It does not store prompts, responses, commands, file paths or tool inputs, including when the exporter sends them.
 
 `prtab serve --hash-users` stores a truncated SHA-256 of the user identity instead of the identity. Set `PRTAB_READ_TOKEN` to require a bearer token on the reports, the dashboard and `/metrics`.
-
-## How it compares
-
-- [`ccusage`](https://github.com/ccusage/ccusage) reads the local session logs of one machine. It is the right tool for one person's usage and has no team or pull request view.
-- Claude Code's own analytics show spend per user. They carry no repository or pull request.
-- An OpenTelemetry Collector with Prometheus, Loki and Grafana gives you cost per developer and per team with more flexibility than prtab, and leaves the repository and pull request join to you.
-- LLM gateways (LiteLLM, Bifrost and others) meter and cap spend per key. They sit in the request path and do not know about commits.
-
-prtab does one thing those do not: it ties cost to the pull request. If you already run a collector, add prtab as a second OTLP log exporter and keep the rest.
 
 ## Development
 

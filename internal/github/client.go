@@ -69,6 +69,19 @@ func (c *Client) PullsForBranch(ctx context.Context, repo, branch string) ([]sto
 	return c.listPulls(ctx, repo, fmt.Sprintf("/repos/%s/pulls?%s", repo, query.Encode()))
 }
 
+// Pull returns the current state of one pull request. ok is false when it no longer exists.
+func (c *Client) Pull(ctx context.Context, repo string, number int) (store.PR, bool, error) {
+	var pull pullJSON
+	status, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), nil, &pull)
+	if status == http.StatusNotFound {
+		return store.PR{}, false, nil
+	}
+	if err != nil {
+		return store.PR{}, false, err
+	}
+	return pull.toPR(repo), true, nil
+}
+
 func (c *Client) listPulls(ctx context.Context, repo, path string) ([]store.PR, error) {
 	var pulls []pullJSON
 	status, err := c.do(ctx, http.MethodGet, path, nil, &pulls)

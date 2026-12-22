@@ -19,7 +19,7 @@ func item(session, user, repo, branch, model string, cost int64, pr *store.PR, b
 	}
 }
 
-var pr7 = &store.PR{Repo: "acme/api", Number: 7, Title: "Add | retries", URL: "https://github.com/acme/api/pull/7"}
+var pr7 = &store.PR{Repo: "acme/api", Number: 7, Title: "Add | retries", URL: "https://github.com/acme/api/pull/7", State: "open"}
 
 var items = []attrib.Item{
 	item("s1", "a@example.com", "acme/api", "feat/r", "opus", 3_000_000, pr7, attrib.BasisCommit),
@@ -40,12 +40,13 @@ func keys(rows []report.Row) string {
 
 func TestGroup(t *testing.T) {
 	cases := map[string]string{
-		"pr":     "acme/api#7; acme/api@wip (no PR); acme/web (unattributed); (no repository) (unattributed)",
-		"repo":   "acme/api; acme/web; (no repository)",
-		"branch": "acme/api@feat/r; acme/api@wip; acme/web (unattributed); (no repository) (unattributed)",
-		"user":   "a@example.com; b@example.com; (unknown)",
-		"team":   "core",
-		"model":  "opus; haiku; (unknown)",
+		"outcome": "open pull request; branch without pull request; not tied to a branch",
+		"pr":      "acme/api#7; acme/api@wip (no PR); acme/web (unattributed); (no repository) (unattributed)",
+		"repo":    "acme/api; acme/web; (no repository)",
+		"branch":  "acme/api@feat/r; acme/api@wip; acme/web (unattributed); (no repository) (unattributed)",
+		"user":    "a@example.com; b@example.com; (unknown)",
+		"team":    "core",
+		"model":   "opus; haiku; (unknown)",
 	}
 	for by, want := range cases {
 		rows, err := report.Group(items, by)
@@ -156,5 +157,23 @@ func TestPRComment(t *testing.T) {
 	empty := report.PRComment(nil)
 	if !strings.Contains(empty, report.CommentMarker) || !strings.Contains(empty, "no telemetry yet") {
 		t.Errorf("empty comment:\n%s", empty)
+	}
+}
+
+func TestOutcome(t *testing.T) {
+	cases := []struct {
+		item attrib.Item
+		want string
+	}{
+		{attrib.Item{PR: &store.PR{State: "closed", Merged: true}}, report.OutcomeMerged},
+		{attrib.Item{PR: &store.PR{State: "open"}}, report.OutcomeOpen},
+		{attrib.Item{PR: &store.PR{State: "closed"}}, report.OutcomeClosed},
+		{attrib.Item{Branch: "wip"}, report.OutcomeNoPR},
+		{attrib.Item{}, report.OutcomeUnattached},
+	}
+	for _, tc := range cases {
+		if got := report.Outcome(tc.item); got != tc.want {
+			t.Errorf("Outcome(%+v) = %q, want %q", tc.item, got, tc.want)
+		}
 	}
 }

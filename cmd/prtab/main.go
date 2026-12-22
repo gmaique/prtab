@@ -33,7 +33,7 @@ const usage = `prtab - agent cost per pull request, from Claude Code telemetry
 
 Usage:
   prtab serve    [--addr :4318] [--grpc-addr :4317] [--db prtab.db]   receive OTLP, serve reports
-  prtab report   [--by pr|repo|branch|user|team|model] [--since 30d]  print a cost report
+  prtab report   [--by pr|outcome|repo|branch|user|team|model]       print a cost report
   prtab sync     [--db prtab.db]                                      resolve commits to pull requests
   prtab comment  --repo owner/name --pr N [--dry-run]                 post the cost comment on a PR
   prtab demo                                                          run end to end on synthetic data
@@ -143,8 +143,9 @@ func syncLoop(ctx context.Context, st *store.Store, every time.Duration, logger 
 			logger.Warn("github rate limit reached, will retry", "checked", result.Checked)
 		case err != nil:
 			logger.Error("sync", "err", err)
-		case result.Checked > 0:
-			logger.Info("sync", "checked", result.Checked, "resolved", result.Resolved)
+		case result.Checked > 0 || result.Refreshed > 0 || result.Failed > 0:
+			logger.Info("sync", "checked", result.Checked, "resolved", result.Resolved,
+				"refreshed", result.Refreshed, "failed", result.Failed, "first_error", result.FirstErr)
 		}
 		select {
 		case <-ctx.Done():
@@ -165,7 +166,11 @@ func runSync(args []string) error {
 	defer st.Close()
 	now := time.Now()
 	result, err := github.Sync(context.Background(), st, githubClient(), now, 0)
-	fmt.Printf("checked %d commits, %d resolved to a pull request\n", result.Checked, result.Resolved)
+	fmt.Printf("checked %d commits, %d resolved to a pull request, refreshed %d open pull requests\n",
+		result.Checked, result.Resolved, result.Refreshed)
+	if result.Failed > 0 {
+		fmt.Printf("%d lookups failed and will be retried later; first: %v\n", result.Failed, result.FirstErr)
+	}
 	return err
 }
 

@@ -31,7 +31,9 @@ func FromEvents(events []otlp.Event, opts Options) ([]store.Request, []store.Com
 	for _, event := range events {
 		switch event.Name {
 		case "api_request":
-			requests = append(requests, toRequest(event, opts))
+			if request := toRequest(event, opts); !empty(request) {
+				requests = append(requests, request)
+			}
 		case "tool_result":
 			if commit, ok := toCommit(event); ok {
 				commits = append(commits, commit)
@@ -39,6 +41,12 @@ func FromEvents(events []otlp.Event, opts Options) ([]store.Request, []store.Com
 		}
 	}
 	return requests, commits
+}
+
+// empty reports a request that carries neither cost nor tokens. It would add a
+// zero row to every report and nothing else.
+func empty(r store.Request) bool {
+	return r.CostMicros == 0 && r.Input == 0 && r.Output == 0 && r.CacheRead == 0 && r.CacheCreate == 0
 }
 
 func toRequest(event otlp.Event, opts Options) store.Request {

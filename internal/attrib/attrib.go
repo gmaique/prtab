@@ -24,6 +24,12 @@ const (
 	BasisNone Basis = "none"
 )
 
+// AfterCommitWindow bounds how long after a session's last commit a request still
+// inherits it. Review fixes, pushing and opening the pull request happen within hours;
+// a session resumed the next day is new work, and charging it to yesterday's pull
+// request would be a guess.
+const AfterCommitWindow = 4 * time.Hour
+
 // Item is a request with its attribution.
 type Item struct {
 	store.Request
@@ -42,8 +48,9 @@ type Index interface {
 // Attribute applies the attribution rule to every request.
 //
 // Work precedes its commit, so a request belongs to the next commit made in the
-// same session. Requests after the last commit inherit it. A session can touch
-// several branches; each stretch of requests follows the commit that closes it.
+// same session. Requests after the last commit inherit it for AfterCommitWindow.
+// A session can touch several branches; each stretch of requests follows the commit
+// that closes it.
 func Attribute(requests []store.Request, commits []store.Commit, index Index) []Item {
 	bySession := map[string][]store.Commit{}
 	for _, commit := range commits {
@@ -82,7 +89,11 @@ func commitFor(at time.Time, sessionCommits []store.Commit) (store.Commit, Basis
 	if next < len(sessionCommits) {
 		return sessionCommits[next], BasisCommit, true
 	}
-	return sessionCommits[len(sessionCommits)-1], BasisAfterCommit, true
+	last := sessionCommits[len(sessionCommits)-1]
+	if at.Sub(last.Time) > AfterCommitWindow {
+		return store.Commit{}, BasisNone, false
+	}
+	return last, BasisAfterCommit, true
 }
 
 func resolvePR(item Item, index Index) *store.PR {
@@ -94,7 +105,7 @@ func resolvePR(item Item, index Index) *store.PR {
 			return &pr
 		}
 	}
-	if item.Branch != "" {
+	if item.Branch != "" && !store.LongLivedBranch(item.Branch) {
 		if pr, ok := index.ForBranch(item.Repo, item.Branch); ok {
 			return &pr
 		}

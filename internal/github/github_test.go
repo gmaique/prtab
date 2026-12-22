@@ -128,11 +128,23 @@ func TestUpsertComment(t *testing.T) {
 type fakeLookup struct {
 	byCommit, byBranch map[string][]store.PR
 	branchCalls        int
+	pullCalls          int
+	current            map[int]store.PR
+	failSHA            map[string]error
 	fail               error
 }
 
 func (f *fakeLookup) PullsForCommit(_ context.Context, repo, sha string) ([]store.PR, error) {
+	if err := f.failSHA[sha]; err != nil {
+		return nil, err
+	}
 	return f.byCommit[sha], f.fail
+}
+
+func (f *fakeLookup) Pull(_ context.Context, repo string, number int) (store.PR, bool, error) {
+	f.pullCalls++
+	pr, ok := f.current[number]
+	return pr, ok, nil
 }
 
 func (f *fakeLookup) PullsForBranch(_ context.Context, repo, branch string) ([]store.PR, error) {
@@ -198,5 +210,92 @@ func TestSyncStopsOnError(t *testing.T) {
 	}
 	if pending, _ := st.UnresolvedCommits(now, 0, time.Time{}); len(pending) != 1 {
 		t.Error("a failed lookup must leave the commit pending")
+	}
+}
+
+func TestSyncSetsAsideAFailingCommit(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	st.AddCommits([]store.Commit{
+		{SessionID: "s", SHA: "forbidden", Time: now.Add(-2 * time.Hour), Repo: "locked/repo", Branch: "feat/a"},
+		{SessionID: "s", SHA: "fine", Time: now.Add(-time.Hour), Repo: "acme/api", Branch: "feat/b"},
+	})
+	lookup := &fakeLookup{
+		failSHA:  map[string]error{"forbidden": errors.New("status 403: Resource protected by organization SAML enforcement")},
+		byCommit: map[string][]store.PR{"fine": {{Repo: "acme/api", Number: 1, Head: "feat/b", State: "open"}}},
+	}
+	result, err := github.Sync(ctx, st, lookup, now, time.Minute)
+	if err != nil {
+		t.Fatalf("a failing repository must not fail the pass: %v", err)
+	}
+	if result.Checked != 2 || result.Resolved != 1 || result.Failed != 1 || result.FirstErr == nil {
+		t.Errorf("result = %+v", result)
+	}
+	// The failed commit backs off like any other instead of being retried on every pass.
+	if again, _ := github.Sync(ctx, st, lookup, now.Add(time.Minute), time.Minute); again.Checked != 0 {
+		t.Errorf("failed commit retried immediately: %+v", again)
+	}
+}
+
+func TestSyncSkipsBranchFallbackOnLongLivedBranches(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	st.AddCommits([]store.Commit{
+		{SessionID: "s", SHA: "direct", Time: now.Add(-time.Hour), Repo: "acme/api", Branch: "main"},
+		{SessionID: "s", SHA: "rel", Time: now.Add(-time.Hour), Repo: "acme/api", Branch: "release/2.4"},
+	})
+	lookup := &fakeLookup{byBranch: map[string][]store.PR{"main": {{Repo: "acme/api", Number: 9, Head: "main"}}}}
+	result, err := github.Sync(ctx, st, lookup, now, 0)
+	if err != nil || result.Checked != 2 || result.Resolved != 0 || lookup.branchCalls != 0 {
+		t.Errorf("result = %+v, branch lookups = %d, err = %v", result, lookup.branchCalls, err)
+	}
+}
+
+func TestSyncRefreshesOpenPullRequests(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	st.AddCommits([]store.Commit{{SessionID: "s", SHA: "abc", Time: now.Add(-time.Hour), Repo: "acme/api", Branch: "feat/a"}})
+	open := store.PR{Repo: "acme/api", Number: 5, Head: "feat/a", State: "open", Title: "Feature"}
+	lookup := &fakeLookup{
+		byCommit: map[string][]store.PR{"abc": {open}},
+		current:  map[int]store.PR{5: {Repo: "acme/api", Number: 5, Head: "feat/a", State: "closed", Merged: true, Title: "Feature"}},
+	}
+	if result, err := github.Sync(ctx, st, lookup, now, 0); err != nil || result.Refreshed != 0 {
+		t.Fatalf("a pull request just read should not be refreshed: %+v %v", result, err)
+	}
+	later := now.Add(github.RefreshEvery + time.Minute)
+	result, err := github.Sync(ctx, st, lookup, later, 0)
+	if err != nil || result.Refreshed != 1 {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	index, _ := st.PRIndex()
+	if pr, ok := index.Get("acme/api", 5); !ok || !pr.Merged || pr.State != "closed" {
+		t.Errorf("pull request after refresh = %+v", pr)
+	}
+	// Once closed it is left alone.
+	if again, _ := github.Sync(ctx, st, lookup, later.Add(2*github.RefreshEvery), 0); again.Refreshed != 0 {
+		t.Errorf("closed pull request refreshed again: %+v", again)
+	}
+}
+
+func TestPull(t *testing.T) {
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/api/pulls/12" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		io.WriteString(w, strings.Trim(pullBody, "[]"))
+	}))
+	defer hub.Close()
+	client := github.New(hub.URL, "")
+	pr, ok, err := client.Pull(ctx, "acme/api", 12)
+	if err != nil || !ok || pr.Number != 12 || !pr.Merged {
+		t.Errorf("pr = %+v ok = %v err = %v", pr, ok, err)
+	}
+	if _, ok, err := client.Pull(ctx, "acme/api", 13); ok || err != nil {
+		t.Errorf("missing pull request: ok = %v err = %v", ok, err)
 	}
 }

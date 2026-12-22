@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +72,14 @@ var pullTitles = map[int][2]string{
 	47: {"Bump dependencies", "chore/bump-deps"},
 }
 
+// pullStates is what each pull request turned into: 42 merged, 45 is still open,
+// 47 was closed without merging.
+var pullStates = map[int][2]string{
+	42: {"closed", "2026-12-02T15:00:00Z"},
+	45: {"open", ""},
+	47: {"closed", ""},
+}
+
 var price = map[string][2]float64{ // USD per million input, output tokens (illustrative)
 	"claude-opus-5-6":   {15, 75},
 	"claude-sonnet-5-6": {3, 15},
@@ -124,11 +133,15 @@ func resource(s session) map[string]any {
 func fakeGitHub() *httptest.Server {
 	pull := func(repo string, number int) map[string]any {
 		meta := pullTitles[number]
-		return map[string]any{
-			"number": number, "title": meta[0], "state": "open",
+		out := map[string]any{
+			"number": number, "title": meta[0], "state": pullStates[number][0],
 			"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 			"head":     map[string]any{"ref": meta[1]},
 		}
+		if mergedAt := pullStates[number][1]; mergedAt != "" {
+			out["merged_at"] = mergedAt
+		}
+		return out
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -139,6 +152,11 @@ func fakeGitHub() *httptest.Server {
 				if number, ok := pullsByCommit[parts[4]]; ok {
 					pulls = append(pulls, pull(repo, number))
 				}
+			}
+			if parts[3] == "pulls" && len(parts) == 5 {
+				number, _ := strconv.Atoi(parts[4])
+				json.NewEncoder(w).Encode(pull(repo, number))
+				return
 			}
 			if parts[3] == "pulls" {
 				_, branch, _ := strings.Cut(r.URL.Query().Get("head"), ":")
@@ -207,7 +225,7 @@ func Run(w io.Writer) error {
 	}
 	fmt.Fprintf(w, "sent %d log records over OTLP/HTTP (each batch twice), stored %d API requests\n", sent, len(items))
 	fmt.Fprintf(w, "looked up %d commits on GitHub, %d resolved to a pull request\n", result.Checked, result.Resolved)
-	for _, by := range []string{"pr", "repo", "team", "model"} {
+	for _, by := range []string{"outcome", "pr", "repo", "model"} {
 		rows, err := report.Group(items, by)
 		if err != nil {
 			return err

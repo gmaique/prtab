@@ -1,0 +1,18 @@
+# Builds prtab from this repository and keeps its database in a named volume.
+# Put the tokens in a .env file next to this one; none of them is required to start.
+services:
+  prtab:
+    build: ..
+    restart: unless-stopped
+    ports:
+      - "4317:4317" # OTLP/gRPC
+      - "4318:4318" # OTLP/HTTP, reports, dashboard
+    environment:
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      PRTAB_INGEST_TOKEN: ${PRTAB_INGEST_TOKEN:-}
+      PRTAB_READ_TOKEN: ${PRTAB_READ_TOKEN:-}
+    volumes:
+      - prtab-data:/data
+
+volumes:
+  prtab-data:

@@ -13,7 +13,7 @@ import (
 )
 
 // Dimensions accepted by Group.
-var Dimensions = []string{"pr", "repo", "branch", "user", "team", "model"}
+var Dimensions = []string{"pr", "outcome", "repo", "branch", "user", "team", "model"}
 
 // Row is one line of an aggregated report.
 type Row struct {
@@ -51,6 +51,8 @@ func label(item attrib.Item, by string) (key, title, url string, err error) {
 		default:
 			return repo + " (unattributed)", "", "", nil
 		}
+	case "outcome":
+		return Outcome(item), "", "", nil
 	case "repo":
 		return repo, "", "", nil
 	case "branch":
@@ -66,6 +68,31 @@ func label(item attrib.Item, by string) (key, title, url string, err error) {
 		return orUnknown(item.Model), "", "", nil
 	}
 	return "", "", "", fmt.Errorf("unknown dimension %q (want one of %s)", by, strings.Join(Dimensions, ", "))
+}
+
+// Outcome names for the "outcome" dimension: what became of the work a request paid for.
+const (
+	OutcomeMerged     = "merged"
+	OutcomeOpen       = "open pull request"
+	OutcomeClosed     = "closed without merge"
+	OutcomeNoPR       = "branch without pull request"
+	OutcomeUnattached = "not tied to a branch"
+)
+
+// Outcome classifies a request by the state of the pull request it was attributed to.
+// The state is as of the last sync, so a pull request merged since then still reads as open.
+func Outcome(item attrib.Item) string {
+	switch {
+	case item.PR != nil && item.PR.Merged:
+		return OutcomeMerged
+	case item.PR != nil && item.PR.State == "open":
+		return OutcomeOpen
+	case item.PR != nil:
+		return OutcomeClosed
+	case item.Branch != "":
+		return OutcomeNoPR
+	}
+	return OutcomeUnattached
 }
 
 func orUnknown(value string) string {

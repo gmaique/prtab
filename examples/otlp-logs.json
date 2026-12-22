@@ -1,0 +1,50 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "claude-code" } },
+          { "key": "user.email", "value": { "stringValue": "dev@example.com" } },
+          { "key": "team.id", "value": { "stringValue": "payments" } },
+          { "key": "vcs.provider.name", "value": { "stringValue": "github" } },
+          { "key": "vcs.owner.name", "value": { "stringValue": "acme" } },
+          { "key": "vcs.repository.name", "value": { "stringValue": "checkout-api" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "timeUnixNano": "1796119200000000000",
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "claude_code.api_request" } },
+                { "key": "session.id", "value": { "stringValue": "5f2c8a1e-example-session" } },
+                { "key": "request_id", "value": { "stringValue": "req_011example" } },
+                { "key": "model", "value": { "stringValue": "claude-sonnet-5-6" } },
+                { "key": "cost_usd", "value": { "doubleValue": 0.0731 } },
+                { "key": "cost_usd_micros", "value": { "intValue": "73100" } },
+                { "key": "input_tokens", "value": { "intValue": "1840" } },
+                { "key": "output_tokens", "value": { "intValue": "512" } },
+                { "key": "cache_read_tokens", "value": { "intValue": "48210" } },
+                { "key": "cache_creation_tokens", "value": { "intValue": "0" } },
+                { "key": "query_source", "value": { "stringValue": "main" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1796119260000000000",
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "claude_code.tool_result" } },
+                { "key": "session.id", "value": { "stringValue": "5f2c8a1e-example-session" } },
+                { "key": "tool_name", "value": { "stringValue": "Bash" } },
+                { "key": "success", "value": { "stringValue": "true" } },
+                { "key": "vcs.ref.head.revision", "value": { "stringValue": "a1f0c3d9e4b7a6c5d2e1f0a9b8c7d6e5f4a3b2c1" } },
+                { "key": "vcs.ref.head.name", "value": { "stringValue": "feat/retry-webhooks" } },
+                { "key": "vcs.ref.head.type", "value": { "stringValue": "branch" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

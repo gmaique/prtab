@@ -14,7 +14,7 @@ The cost is that every report loads the requests of its window into memory. For 
 
 ## The rule, and what was rejected
 
-A request belongs to the next commit in its session; requests after the last commit inherit it.
+A request belongs to the next commit in its session; requests after the last commit inherit it for four hours. The cap exists because sessions are resumed: without it, work done the next day keeps charging yesterday's pull request.
 
 - **Attribute the whole session to its branch.** Simpler, and wrong for sessions that touch more than one branch, which is common when an agent is asked to fix something "while you are there".
 - **Attribute by wall-clock proximity to a commit, across sessions.** Two developers working in the same repository at the same time would pay for each other's commits.
@@ -22,7 +22,9 @@ A request belongs to the next commit in its session; requests after the last com
 
 ## Commit first, branch second
 
-GitHub's "pull requests for a commit" endpoint is exact, including for merged pull requests and for commits that sit in more than one. It fails for a commit that was rewritten before it was pushed. The branch lookup covers that case but is ambiguous when a branch name is reused, so it is only a fallback, it is recorded as a branch match and not as a commit match, and the commit stays in the retry queue.
+GitHub's "pull requests for a commit" endpoint is exact, including for merged pull requests and for commits that sit in more than one. It fails for a commit that was rewritten before it was pushed. The branch lookup covers that case but is ambiguous when a branch name is reused, so it is only a fallback, it is recorded as a branch match and not as a commit match, and the commit stays in the retry queue. Long-lived branches (`main`, `develop`, `release/*`) are excluded from the fallback altogether: they have been the head of many pull requests, and a commit pushed straight to one of them belongs to none.
+
+A lookup that fails for one repository (no access, a server error) is recorded as an attempt and backs off like any other. Only a rate limit stops a pass. An earlier version returned on the first error, which let a single unreadable repository block every commit behind it.
 
 ## Storage
 
@@ -32,4 +34,4 @@ SQLite through `modernc.org/sqlite`, which is pure Go, so the binary is static a
 
 - Budgets and enforcement. prtab observes; it is not in the request path. Gateways do that.
 - Prompt or response storage. Nothing prtab reports needs it, and not storing it removes a class of risk.
-- A query language. Six groupings and three formats; anything else is `--format json` and `jq`.
+- A query language. Seven groupings and three formats; anything else is `--format json` and `jq`.
