@@ -1,0 +1,24 @@
+# Posts, and keeps updated, one comment with the agent cost of each pull request.
+# Needs a prtab server the runner can reach, and its read token if one is set.
+name: agent-cost
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go install github.com/gmaique/prtab/cmd/prtab@latest
+      - run: prtab comment --server "$PRTAB_URL" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+        env:
+          PRTAB_URL: ${{ vars.PRTAB_URL }}
+          PRTAB_READ_TOKEN: ${{ secrets.PRTAB_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
