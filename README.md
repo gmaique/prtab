@@ -28,11 +28,14 @@ It is one Go binary. It receives Claude Code's OpenTelemetry export directly, st
 
 Those tables are the output of `prtab demo`, which runs the whole pipeline on synthetic telemetry in one process, with a fake GitHub API.
 
-## Status: not yet run on real sessions
+## Status: what has and has not been run on real data
 
-prtab has not ingested telemetry from a real Claude Code session. The test suite and the demo use payloads built from the event names and attributes in the [Claude Code monitoring documentation](https://code.claude.com/docs/en/monitoring-usage), in both OTLP encodings. If a real exporter names a field differently from the documentation, prtab will miss it.
+There are two ways in, and only one has seen real data.
 
-The number that matters and is still unknown: on a real team, what share of spend ends up attributed to a pull request. prtab can only see commits the agent made itself (see [Limits](#limits)), so that share depends on how your developers work. Run it for a week, read `--by outcome`, and compare the total with your provider's console before trusting it.
+- **`prtab import` (local session files): run on real sessions.** On 2026-12-22 it read 143 transcript files written by Claude Code 2.1.355 on the author's machine: 1,274 model calls in 15 sessions over five weeks, 4 repositories resolved from their git remotes, a branch on every call, and nothing duplicated on a second run. Every one of those sessions was on a default branch, so none mapped to a pull request; this exercised parsing, deduplication and repository resolution, not pull request attribution. Transcripts carry tokens and no cost, so dollars depend on a price file you supply.
+- **The OTLP receiver (team telemetry): not yet.** It has not ingested telemetry from a real Claude Code session. The test suite and the demo use payloads built from the event names and attributes in the [Claude Code monitoring documentation](https://code.claude.com/docs/en/monitoring-usage), in both OTLP encodings. If a real exporter names a field differently from the documentation, prtab will miss it.
+
+The number that matters and is still unknown: on a real team, what share of spend ends up attributed to a pull request. Through telemetry, prtab can only see commits the agent made itself (see [Limits](#limits)), so that share depends on how your developers work. Run it for a week, read `--by outcome`, and compare the total with your provider's console before trusting it.
 
 ## Should you use this or something else?
 
@@ -58,12 +61,38 @@ If you already run one of the products above, turn on their feature. If you cann
 
 ## Try it
 
+Download a binary for Linux, macOS or Windows from the [releases page](https://github.com/gmaique/prtab/releases), or build it with Go 1.26 or newer:
+
 ```sh
 go install github.com/gmaique/prtab/cmd/prtab@latest
+```
+
+Then, with no server and no configuration, on the sessions already on your disk:
+
+```sh
+prtab import                          # reads ~/.claude/projects into ./prtab.db
+prtab report --since all --by branch
+```
+
+or on synthetic data, to see every kind of row:
+
+```sh
 prtab demo
 ```
 
-Requires Go 1.26 or newer. There are no release binaries yet.
+### Import from local sessions
+
+`prtab import` reads the session transcripts Claude Code keeps under `~/.claude/projects`. It needs nothing exported and nothing enabled: each model call in a transcript carries its working directory, git branch, model and token counts. The repository comes from the `origin` remote of the working directory, and the branch is used directly, so this path does not depend on the agent making the commit.
+
+```sh
+prtab import --only ~/work --user alice --prices prices.json
+GITHUB_TOKEN=... prtab sync           # looks up the pull request of each imported branch
+```
+
+- Transcripts hold no cost. Pass `--prices` with a JSON file of model id to USD per million tokens ([`examples/prices.example.json`](examples/prices.example.json) shows the shape); without it requests are imported with their tokens and a cost of zero. prtab ships no price table because it would go stale.
+- It is local and per machine. For a team view, every developer would have to run it against a shared database, which is what the telemetry path avoids.
+- Importing twice stores nothing twice, and a call that also arrived by telemetry is stored once.
+- Imported sessions carry a branch and no commit, so `prtab sync` looks up the pull request by branch name. That is less exact than the commit lookup when a branch name is reused, and sessions on `main` or another long-lived branch stay "branch without pull request".
 
 ## Run it
 
@@ -111,12 +140,18 @@ prtab report                          # by pull request, last 30 days
 prtab report --by repo --since 7d
 prtab report --by model --format markdown
 prtab report --server http://host:4318 --by team   # from another machine
+prtab report --by ticket              # PROJ-123 taken from the branch name, then the PR title
 prtab sync                            # resolve commits and refresh pull request states now
+prtab prune --older-than 180d         # delete old requests and commits
 ```
 
-`--by` takes `pr`, `outcome`, `repo`, `branch`, `user`, `team` or `model`. `--format` takes `table`, `markdown` or `json`. `prtab serve` runs the sync on a timer; `prtab sync` runs it once against a local database. The server has a small dashboard at `/` and Prometheus gauges at `/metrics`.
+`--by` takes `pr`, `outcome`, `ticket`, `repo`, `branch`, `user`, `team` or `model`. `--format` takes `table`, `markdown` or `json`. `prtab serve` runs the sync on a timer; `prtab sync` runs it once against a local database. The server has a small dashboard at `/` and Prometheus gauges at `/metrics`.
 
-Outcome reflects each pull request as of the last sync. Open pull requests are re-read hourly.
+Outcome reflects each pull request as of the last sync. Open pull requests are re-read hourly. `prtab serve --retention 180d` prunes daily; without it everything is kept.
+
+The dashboard, here on the demo data (`prtab demo --db demo.db`, then `prtab serve --db demo.db`):
+
+![prtab dashboard showing cost by outcome, pull request, repository and model](docs/dashboard.png)
 
 ### The pull request comment
 
@@ -175,9 +210,9 @@ That value is read once at startup, so it is wrong after a branch switch inside 
 - **`/clear` starts a new session.** Claude Code replaces the session id on `/clear`, so work done before it is not tied to a commit made after it.
 - **Session id.** With `OTEL_METRICS_INCLUDE_SESSION_ID=false`, events carry no session. prtab then groups by user and repository, which merges that user's parallel sessions in the same repository.
 - **Abbreviated commit ids.** Claude Code may report a shortened SHA for a commit that is not the session's `HEAD`. prtab passes it to GitHub as received; whether every such lookup resolves has not been verified.
-- **No history, no retention.** There is no import of past sessions and no pruning; the database only grows. Reports and the comment recompute attribution from the stored requests on every call.
+- **Reports recompute on every call.** Attribution is derived from the stored requests each time a report or the comment is asked for. Keep the database small with `--retention` if that gets slow.
 - **Trust.** User, team and repository are whatever the client reports. There is one ingest token and one read token, and the read token exposes per-user spend.
-- **Claude Code only, GitHub only.** `GITHUB_API_URL` points it at GitHub Enterprise Server, untested. There is no rollup by ticket or epic.
+- **Claude Code only, GitHub only.** `GITHUB_API_URL` points it at GitHub Enterprise Server, untested. Tickets are read from branch names and pull request titles by pattern; there is no tracker integration and no epic rollup.
 - **One node.** SQLite with a single writer.
 - **Metrics and traces are accepted and dropped.** Claude Code sends them to the same endpoint; prtab acknowledges them so the exporter does not log errors.
 

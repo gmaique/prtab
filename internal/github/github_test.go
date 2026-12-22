@@ -299,3 +299,38 @@ func TestPull(t *testing.T) {
 		t.Errorf("missing pull request: ok = %v err = %v", ok, err)
 	}
 }
+
+func TestSyncResolvesBranchesNamedOnRequests(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	recent := now.Add(-time.Hour)
+	st.AddRequests([]store.Request{
+		{Key: "a", SessionID: "s", Time: recent, Repo: "acme/api", BranchHint: "feat/imported", CostMicros: 1},
+		{Key: "b", SessionID: "s", Time: recent, Repo: "acme/api", BranchHint: "feat/imported", CostMicros: 1},
+		{Key: "c", SessionID: "s", Time: recent, Repo: "acme/api", BranchHint: "main", CostMicros: 1},
+		{Key: "d", SessionID: "s", Time: recent, Repo: "acme/api", BranchHint: "feat/nothing", CostMicros: 1},
+		{Key: "e", SessionID: "s", Time: recent, BranchHint: "feat/no-repo", CostMicros: 1},
+		{Key: "f", SessionID: "s", Time: now.Add(-github.GiveUpAfter - time.Hour), Repo: "acme/api", BranchHint: "feat/ancient", CostMicros: 1},
+	})
+	lookup := &fakeLookup{byBranch: map[string][]store.PR{
+		"feat/imported": {{Repo: "acme/api", Number: 3, Head: "feat/imported", State: "open"}},
+	}}
+	result, err := github.Sync(ctx, st, lookup, now, time.Minute)
+	if err != nil || result.Checked != 2 || result.Resolved != 1 || lookup.branchCalls != 2 {
+		t.Fatalf("result = %+v, branch lookups = %d, err = %v (want the two short-lived branches of a known repo)", result, lookup.branchCalls, err)
+	}
+	index, _ := st.PRIndex()
+	if pr, ok := index.ForBranch("acme/api", "feat/imported"); !ok || pr.Number != 3 {
+		t.Errorf("branch not resolved: %+v %v", pr, ok)
+	}
+	// A branch with a pull request on record is done; one without backs off.
+	again, _ := github.Sync(ctx, st, lookup, now.Add(time.Minute), time.Minute)
+	if again.Checked != 0 {
+		t.Errorf("second pass looked up %d branches", again.Checked)
+	}
+	later, _ := github.Sync(ctx, st, lookup, now.Add(3*time.Hour), time.Minute)
+	if later.Checked != 1 {
+		t.Errorf("later pass looked up %d branches, want only the one still without a pull request", later.Checked)
+	}
+}

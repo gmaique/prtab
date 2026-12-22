@@ -194,7 +194,7 @@ func TestReadAPI(t *testing.T) {
 	body, _ := proto.Marshal(batch("req_1"))
 	send(t, "POST", f.url+"/v1/logs", "application/x-protobuf", body)
 	commit := store.Commit{SessionID: "s1", SHA: "abc123", Repo: "acme/api", Branch: "feat/x"}
-	f.st.SaveLookup(commit, []store.PR{{Repo: "acme/api", Number: 8, Title: "Feature X", URL: "https://github.com/acme/api/pull/8", Head: "feat/x"}}, true, now)
+	f.st.SaveLookup(commit, []store.PR{{Repo: "acme/api", Number: 8, Title: "Feature X", URL: "https://github.com/acme/api/pull/8", Head: "feat/x", State: "open"}}, true, now)
 
 	status, text, header := send(t, "GET", f.url+"/api/report", "", nil)
 	var rows []report.Row
@@ -223,6 +223,7 @@ func TestReadAPI(t *testing.T) {
 		{"/metrics", `prtab_cost_usd{repo="acme/api",model="opus"} 2.5`, 200},
 		{"/metrics", "prtab_ingested_requests_total 1", 200},
 		{"/", "acme/api#8", 200},
+		{"/", "open pull request", 200},
 		{"/?since=7d", "Agent cost, last 7d: $2.50", 200},
 		{"/healthz", "ok", 200},
 	}

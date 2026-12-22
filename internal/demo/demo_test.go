@@ -10,10 +10,10 @@ import (
 
 func TestDemoIsDeterministicAndAttributesEverything(t *testing.T) {
 	var first, second bytes.Buffer
-	if err := demo.Run(&first); err != nil {
+	if err := demo.Run(&first, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := demo.Run(&second); err != nil {
+	if err := demo.Run(&second, ""); err != nil {
 		t.Fatal(err)
 	}
 	if first.String() != second.String() {
@@ -21,7 +21,7 @@ func TestDemoIsDeterministicAndAttributesEverything(t *testing.T) {
 	}
 	for _, want := range []string{
 		"stored 150 API requests",
-		"looked up 6 commits on GitHub, 5 resolved to a pull request",
+		"looked up 7 commits and branches on GitHub, 5 resolved to a pull request",
 		"closed without merge",
 		"acme/checkout-api#42",
 		"acme/checkout-api#47", // resolved through the branch: its commit was amended before the push

@@ -40,6 +40,7 @@ func keys(rows []report.Row) string {
 
 func TestGroup(t *testing.T) {
 	cases := map[string]string{
+		"ticket":  "(no ticket)",
 		"outcome": "open pull request; branch without pull request; not tied to a branch",
 		"pr":      "acme/api#7; acme/api@wip (no PR); acme/web (unattributed); (no repository) (unattributed)",
 		"repo":    "acme/api; acme/web; (no repository)",
@@ -174,6 +175,29 @@ func TestOutcome(t *testing.T) {
 	for _, tc := range cases {
 		if got := report.Outcome(tc.item); got != tc.want {
 			t.Errorf("Outcome(%+v) = %q, want %q", tc.item, got, tc.want)
+		}
+	}
+}
+
+func TestTicket(t *testing.T) {
+	cases := []struct {
+		branch, title, want string
+	}{
+		{"feat/PAY-123-retry-webhooks", "", "PAY-123"},
+		{"fix/pay-77", "", "PAY-77"},
+		{"feat/retries", "PAY-9: add retries", "PAY-9"},
+		{"feat/PAY-1-x", "OPS-2 unrelated", "PAY-1"},
+		{"feat/retries", "Add retries", report.NoTicket},
+		{"release/2026-12", "", report.NoTicket},
+		{"", "", report.NoTicket},
+	}
+	for _, tc := range cases {
+		item := attrib.Item{Branch: tc.branch}
+		if tc.title != "" {
+			item.PR = &store.PR{Title: tc.title}
+		}
+		if got := report.Ticket(item); got != tc.want {
+			t.Errorf("Ticket(%q, %q) = %q, want %q", tc.branch, tc.title, got, tc.want)
 		}
 	}
 }

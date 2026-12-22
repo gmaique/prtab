@@ -182,3 +182,34 @@ func TestOpenPRRefreshQueue(t *testing.T) {
 		t.Errorf("touched pull request still due: %+v", after)
 	}
 }
+
+func TestPrune(t *testing.T) {
+	st := open(t)
+	st.AddRequests([]store.Request{
+		{Key: "old", SessionID: "s", Time: t0, CostMicros: 1},
+		{Key: "new", SessionID: "s", Time: t0.Add(48 * time.Hour), CostMicros: 1},
+	})
+	oldCommit := store.Commit{SessionID: "s", SHA: "old", Time: t0, Repo: "acme/api", Branch: "feat/a"}
+	newCommit := store.Commit{SessionID: "s", SHA: "new", Time: t0.Add(48 * time.Hour), Repo: "acme/api", Branch: "feat/a"}
+	st.AddCommits([]store.Commit{oldCommit, newCommit})
+	pr := store.PR{Repo: "acme/api", Number: 1, Head: "feat/a"}
+	st.SaveLookup(oldCommit, []store.PR{pr}, true, t0)
+	st.SaveLookup(newCommit, []store.PR{pr}, true, t0)
+
+	removed, err := st.Prune(t0.Add(24 * time.Hour))
+	if err != nil || removed != 1 {
+		t.Fatalf("removed = %d, err = %v", removed, err)
+	}
+	requests, _ := st.Requests(time.Time{}, time.Time{})
+	commits, _ := st.Commits()
+	if len(requests) != 1 || requests[0].Key != "new" || len(commits) != 1 || commits[0].SHA != "new" {
+		t.Errorf("after prune: requests = %+v, commits = %+v", requests, commits)
+	}
+	index, _ := st.PRIndex()
+	if _, ok := index.ForCommit("acme/api", "old", "feat/a"); ok {
+		t.Error("link of a pruned commit survived")
+	}
+	if _, ok := index.ForCommit("acme/api", "new", "feat/a"); !ok {
+		t.Error("link of a kept commit was removed")
+	}
+}

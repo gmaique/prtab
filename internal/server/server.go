@@ -320,7 +320,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if data.Since == "" {
 		data.Since = "30d"
 	}
-	for _, by := range []string{"pr", "repo", "model"} {
+	for _, by := range []string{"outcome", "pr", "repo", "model"} {
 		rows, _ := report.Group(items, by)
 		sort.SliceStable(rows, func(a, b int) bool { return rows[a].CostMicros > rows[b].CostMicros })
 		data.Sections = append(data.Sections, section{By: by, Rows: rows})

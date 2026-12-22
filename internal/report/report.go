@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -13,7 +14,7 @@ import (
 )
 
 // Dimensions accepted by Group.
-var Dimensions = []string{"pr", "outcome", "repo", "branch", "user", "team", "model"}
+var Dimensions = []string{"pr", "outcome", "ticket", "repo", "branch", "user", "team", "model"}
 
 // Row is one line of an aggregated report.
 type Row struct {
@@ -53,6 +54,8 @@ func label(item attrib.Item, by string) (key, title, url string, err error) {
 		}
 	case "outcome":
 		return Outcome(item), "", "", nil
+	case "ticket":
+		return Ticket(item), "", "", nil
 	case "repo":
 		return repo, "", "", nil
 	case "branch":
@@ -93,6 +96,26 @@ func Outcome(item attrib.Item) string {
 		return OutcomeNoPR
 	}
 	return OutcomeUnattached
+}
+
+var ticketKey = regexp.MustCompile(`[A-Za-z][A-Za-z0-9]+-[0-9]+`)
+
+// NoTicket labels work whose branch and pull request title carry no tracker key.
+const NoTicket = "(no ticket)"
+
+// Ticket returns the issue-tracker key (PROJ-123) found in the branch name or,
+// failing that, in the pull request title. Keys are uppercased, so feat/proj-123-x
+// and "PROJ-123: fix" land on the same row.
+func Ticket(item attrib.Item) string {
+	if key := ticketKey.FindString(item.Branch); key != "" {
+		return strings.ToUpper(key)
+	}
+	if item.PR != nil {
+		if key := ticketKey.FindString(item.PR.Title); key != "" {
+			return strings.ToUpper(key)
+		}
+	}
+	return NoTicket
 }
 
 func orUnknown(value string) string {

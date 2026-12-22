@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +27,7 @@ import (
 	"github.com/gmaique/prtab/internal/report"
 	"github.com/gmaique/prtab/internal/server"
 	"github.com/gmaique/prtab/internal/store"
+	"github.com/gmaique/prtab/internal/transcript"
 )
 
 var version = "dev"
@@ -36,7 +39,9 @@ Usage:
   prtab report   [--by pr|outcome|repo|branch|user|team|model]       print a cost report
   prtab sync     [--db prtab.db]                                      resolve commits to pull requests
   prtab comment  --repo owner/name --pr N [--dry-run]                 post the cost comment on a PR
-  prtab demo                                                          run end to end on synthetic data
+  prtab import   [--path ~/.claude/projects] [--prices prices.json]   load past sessions from local transcripts
+  prtab prune    --older-than 180d                                    delete old requests and commits
+  prtab demo     [--db demo.db]                                       run end to end on synthetic data
   prtab version
 
 report and comment read a local --db, or a running server with --server URL.
@@ -50,7 +55,7 @@ func main() {
 	}
 	commands := map[string]func([]string) error{
 		"serve": runServe, "report": runReport, "sync": runSync, "comment": runComment,
-		"demo":    func([]string) error { return demo.Run(os.Stdout) },
+		"import": runImport, "prune": runPrune, "demo": runDemo,
 		"version": func([]string) error { fmt.Println(version); return nil },
 	}
 	command, ok := commands[os.Args[1]]
@@ -62,6 +67,81 @@ func main() {
 		fmt.Fprintln(os.Stderr, "prtab:", err)
 		os.Exit(1)
 	}
+}
+
+func runDemo(args []string) error {
+	flags := flag.NewFlagSet("demo", flag.ExitOnError)
+	dbPath := flags.String("db", "", "keep the demo data in this SQLite file, to browse it with `prtab serve --db`")
+	flags.Parse(args)
+	return demo.Run(os.Stdout, *dbPath)
+}
+
+func runPrune(args []string) error {
+	flags := flag.NewFlagSet("prune", flag.ExitOnError)
+	dbPath := flags.String("db", "prtab.db", "SQLite database path")
+	olderThan := flags.String("older-than", "", "delete requests and commits older than this: 180d, 720h")
+	flags.Parse(args)
+	if *olderThan == "" || *olderThan == "all" {
+		return errors.New("--older-than is required, for example --older-than 180d")
+	}
+	before, err := server.ParseSince(*olderThan, time.Now())
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	removed, err := st.Prune(before)
+	fmt.Printf("deleted %d requests older than %s\n", removed, before.Format("2006-01-02"))
+	return err
+}
+
+func gitRemoteRepo(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return ""
+	}
+	return transcript.RepoFromRemote(string(out))
+}
+
+func runImport(args []string) error {
+	home, _ := os.UserHomeDir()
+	flags := flag.NewFlagSet("import", flag.ExitOnError)
+	dbPath := flags.String("db", "prtab.db", "SQLite database path")
+	root := flags.String("path", filepath.Join(home, ".claude", "projects"), "directory holding Claude Code session transcripts")
+	only := flags.String("only", "", "import only sessions whose working directory starts with this path")
+	pricePath := flags.String("prices", "", "JSON file of model id to USD per million tokens; without it cost is zero")
+	user := flags.String("user", "", "user to record on imported requests")
+	flags.Parse(args)
+
+	opts := transcript.Options{Only: *only, User: *user, RepoOf: gitRemoteRepo}
+	if *pricePath != "" {
+		prices, err := transcript.LoadPrices(*pricePath)
+		if err != nil {
+			return err
+		}
+		opts.Prices = prices
+	}
+	result, err := transcript.ReadDir(*root, opts)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	inserted, err := st.AddRequests(result.Requests)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("read %d transcript files, found %d requests, stored %d new\n", result.Files, len(result.Requests), inserted)
+	for model, count := range result.Unpriced {
+		fmt.Printf("no price for %s: %d requests imported with tokens and zero cost\n", model, count)
+	}
+	return nil
 }
 
 func githubClient() *github.Client {
@@ -76,6 +156,7 @@ func runServe(args []string) error {
 	hashUsers := flags.Bool("hash-users", false, "store a hash of the user identity instead of the e-mail")
 	teamAttr := flags.String("team-attr", "team.id", "telemetry attribute that holds the team")
 	syncEvery := flags.Duration("sync-interval", 5*time.Minute, "how often to resolve commits on GitHub; needs GITHUB_TOKEN")
+	retention := flags.String("retention", "", "delete requests and commits older than this, checked daily: 180d (default: keep everything)")
 	verbose := flags.Bool("verbose", false, "log every ingested batch")
 	flags.Parse(args)
 
@@ -112,6 +193,13 @@ func runServe(args []string) error {
 			return fmt.Errorf("listen grpc: %w", err)
 		}
 		go func() { failed <- grpcServer.Serve(listener) }()
+	}
+
+	if *retention != "" {
+		if _, err := server.ParseSince(*retention, time.Now()); err != nil || *retention == "all" {
+			return fmt.Errorf("invalid --retention %q", *retention)
+		}
+		go pruneLoop(ctx, st, *retention, logger)
 	}
 
 	if os.Getenv("GITHUB_TOKEN") == "" {
@@ -155,6 +243,24 @@ func syncLoop(ctx context.Context, st *store.Store, every time.Duration, logger 
 	}
 }
 
+func pruneLoop(ctx context.Context, st *store.Store, retention string, logger *slog.Logger) {
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		before, _ := server.ParseSince(retention, time.Now())
+		if removed, err := st.Prune(before); err != nil {
+			logger.Error("prune", "err", err)
+		} else if removed > 0 {
+			logger.Info("prune", "deleted_requests", removed)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func runSync(args []string) error {
 	flags := flag.NewFlagSet("sync", flag.ExitOnError)
 	dbPath := flags.String("db", "prtab.db", "SQLite database path")
@@ -166,7 +272,7 @@ func runSync(args []string) error {
 	defer st.Close()
 	now := time.Now()
 	result, err := github.Sync(context.Background(), st, githubClient(), now, 0)
-	fmt.Printf("checked %d commits, %d resolved to a pull request, refreshed %d open pull requests\n",
+	fmt.Printf("checked %d commits and branches, %d resolved to a pull request, refreshed %d open pull requests\n",
 		result.Checked, result.Resolved, result.Refreshed)
 	if result.Failed > 0 {
 		fmt.Printf("%d lookups failed and will be retried later; first: %v\n", result.Failed, result.FirstErr)

@@ -34,4 +34,5 @@ SQLite through `modernc.org/sqlite`, which is pure Go, so the binary is static a
 
 - Budgets and enforcement. prtab observes; it is not in the request path. Gateways do that.
 - Prompt or response storage. Nothing prtab reports needs it, and not storing it removes a class of risk.
-- A query language. Seven groupings and three formats; anything else is `--format json` and `jq`.
+- A price table. Transcripts carry tokens and no cost, and a built-in table would be wrong within months; `import --prices` takes yours.
+- A query language. Eight groupings and three formats; anything else is `--format json` and `jq`.

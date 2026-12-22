@@ -182,9 +182,13 @@ func post(url, contentType string, body []byte) error {
 	return nil
 }
 
-// Run executes the demo and writes the reports to w.
-func Run(w io.Writer) error {
-	st, err := store.Open(":memory:")
+// Run executes the demo and writes the reports to w. With a dbPath the data is kept
+// in that file, so `prtab serve --db` can show it in the dashboard.
+func Run(w io.Writer, dbPath string) error {
+	if dbPath == "" {
+		dbPath = ":memory:"
+	}
+	st, err := store.Open(dbPath)
 	if err != nil {
 		return err
 	}
@@ -224,7 +228,7 @@ func Run(w io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(w, "sent %d log records over OTLP/HTTP (each batch twice), stored %d API requests\n", sent, len(items))
-	fmt.Fprintf(w, "looked up %d commits on GitHub, %d resolved to a pull request\n", result.Checked, result.Resolved)
+	fmt.Fprintf(w, "looked up %d commits and branches on GitHub, %d resolved to a pull request\n", result.Checked, result.Resolved)
 	for _, by := range []string{"outcome", "pr", "repo", "model"} {
 		rows, err := report.Group(items, by)
 		if err != nil {

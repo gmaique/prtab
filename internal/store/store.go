@@ -95,6 +95,12 @@ CREATE TABLE IF NOT EXISTS prs (
   merged INTEGER NOT NULL DEFAULT 0,
   refreshed_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, number)
+);
+CREATE TABLE IF NOT EXISTS branch_checks (
+  repo TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  checked_at INTEGER NOT NULL,
+  PRIMARY KEY (repo, branch)
 );`
 
 // Open opens (and creates if needed) the database at path. Use ":memory:" for tests.
@@ -308,6 +314,60 @@ const upsertPR = `INSERT INTO prs (repo, number, title, url, head, state, merged
  ON CONFLICT(repo, number) DO UPDATE SET title=excluded.title, url=excluded.url, head=excluded.head,
  state=excluded.state, merged=excluded.merged, refreshed_at=excluded.refreshed_at`
 
+// Branch is a repository branch that requests were made on.
+type Branch struct {
+	Repo, Name string
+}
+
+// UnresolvedBranches returns branches named on requests (a branch hint, as imported
+// sessions and wrapped clients provide) that have no pull request on record and are due
+// for a lookup. The wait between lookups follows the same rule as for commits, measured
+// from the branch's most recent request. Long-lived branches are never returned.
+func (s *Store) UnresolvedBranches(now time.Time, minInterval time.Duration, notBefore time.Time) ([]Branch, error) {
+	rows, err := s.db.Query(`SELECT r.repo, r.branch_hint FROM requests r
+	 LEFT JOIN branch_checks b ON b.repo = r.repo AND b.branch = r.branch_hint
+	 WHERE r.repo != '' AND r.branch_hint != ''
+	 AND NOT EXISTS (SELECT 1 FROM prs p WHERE p.repo = r.repo AND p.head = r.branch_hint)
+	 GROUP BY r.repo, r.branch_hint
+	 HAVING MAX(r.ts) >= ?
+	 AND (b.checked_at IS NULL OR (? - b.checked_at) >= MAX(?, (? - MAX(r.ts)) / 8))
+	 ORDER BY r.repo, r.branch_hint`, notBefore.UnixMilli(), now.UnixMilli(), minInterval.Milliseconds(), now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Branch
+	for rows.Next() {
+		var branch Branch
+		if err := rows.Scan(&branch.Repo, &branch.Name); err != nil {
+			return nil, err
+		}
+		if !LongLivedBranch(branch.Name) {
+			out = append(out, branch)
+		}
+	}
+	return out, rows.Err()
+}
+
+// SaveBranchLookup records the pull requests found for a branch and when it was checked.
+func (s *Store) SaveBranchLookup(branch Branch, prs []PR, checkedAt time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, pr := range prs {
+		if _, err := tx.Exec(upsertPR, pr.Repo, pr.Number, pr.Title, pr.URL, pr.Head, pr.State, pr.Merged, checkedAt.UnixMilli()); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO branch_checks (repo, branch, checked_at) VALUES (?,?,?)
+	 ON CONFLICT(repo, branch) DO UPDATE SET checked_at = excluded.checked_at`, branch.Repo, branch.Name, checkedAt.UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // PRIndex answers which pull request a commit or branch belongs to.
 type PRIndex struct {
 	prs      map[string]PR    // "repo#number"
@@ -381,6 +441,29 @@ func (i *PRIndex) ForBranch(repo, branch string) (PR, bool) {
 func (i *PRIndex) Get(repo string, number int) (PR, bool) {
 	pr, ok := i.prs[prKey(repo, number)]
 	return pr, ok
+}
+
+// Prune deletes requests and commits older than before and returns how many requests went.
+// Pull requests are kept: they are few, and a later commit may still point at them.
+func (s *Store) Prune(before time.Time) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`DELETE FROM requests WHERE ts < ?`, before.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM commits WHERE ts < ?`, before.UnixMilli()); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM commit_prs WHERE NOT EXISTS
+	 (SELECT 1 FROM commits c WHERE c.repo = commit_prs.repo AND c.sha = commit_prs.sha)`); err != nil {
+		return 0, err
+	}
+	removed, _ := result.RowsAffected()
+	return removed, tx.Commit()
 }
 
 // CostTotal is a cost sum for one repository and model.
